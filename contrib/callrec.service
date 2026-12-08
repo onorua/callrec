@@ -1,0 +1,15 @@
+[Unit]
+Description=Record voice calls (app using microphone + audio output)
+After=pipewire.service pipewire-pulse.service wireplumber.service
+Wants=pipewire.service wireplumber.service
+
+[Service]
+ExecStart=%h/.cargo/bin/callrec
+Restart=on-failure
+RestartSec=3
+# SIGTERM only to callrec; it stops pw-record/ffmpeg itself so files are finalized.
+KillMode=mixed
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,28 @@
+# ~/.config/callrec/config.toml — all keys optional; values shown are the defaults.
+
+output_dir = "~/calls"
+
+# Never record these apps (case-insensitive: process binary or application name,
+# as shown by `callrec status`).
+exclude = ["audacity"]
+
+# Browsers are recorded only when a stream name (Firefox: tab title) or one of the
+# browser's Sway window titles matches browser_title_regex.
+browsers = ["firefox", "firefox-esr", "firefox-bin", "librewolf", "chrome", "google-chrome",
+            "google chrome", "chromium", "chromium-browser", "brave", "brave-browser",
+            "vivaldi", "vivaldi-bin", "opera", "msedge", "microsoft-edge"]
+browser_title_regex = '(?i)\b(meet|jitsi|whatsapp|zoom)\b'
+
+# A call ends once the app's mic or playback stream has been gone this long.
+end_grace_secs = 5.0
+poll_interval_ms = 500
+
+# Desktop notification on start/stop (off by default).
+notify = false
+
+bitrate = "64k"
+
+# Every executable here runs after each recording: `hook <file.ogg>` with env
+# CALLREC_FILE, CALLREC_APP, CALLREC_TITLE, CALLREC_STARTED_AT, CALLREC_ENDED_AT,
+# CALLREC_DURATION_SECS, CALLREC_CHANNELS.
+hooks_dir = "~/.config/callrec/hooks.d"
