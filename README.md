@@ -33,22 +33,28 @@ stereo, about 0.5 MB/min at 64k.
 - **left channel**: your microphone, exactly what the app receives (follows device switches, Bluetooth, etc.)
 - **right channel**: the app's own audio output only (other apps' sounds are not included)
 
-Recordings are kept forever. Files are streamable Ogg, so a crash leaves a playable file.
+Recordings are kept forever. The encoder writes Ogg pages during capture. If it crashes,
+completed pages already written to disk remain playable. A power loss can also lose cached writes.
 
 ## How it works
 
 `pw-dump --monitor` streams PipeWire graph changes; `callrec` sleeps until one arrives (no timer
-wakeups while idle, apart from browser title re-checks while a browser has mic + playback open). For each
-call, `callrec` starts an unlinked `pw-record --target 0` node piped into `ffmpeg -c:a libopus`,
-then links it with `pw-link`:
+wakeups while idle). While a browser has mic + playback open without a call title, `callrec`
+rechecks Sway titles every `poll_interval_ms`. It stops polling titles as soon as the call
+starts or the browser loses either stream. For each call, `callrec` pipes an unlinked
+`pw-record --target 0` node into `callrec encode`, a child process that writes Ogg Opus
+using libopusenc. `callrec` links the recorder with `pw-link`:
 
 - app capture stream `monitor_FL` → recorder `input_FL`
 - app playback stream `output_FL` → recorder `input_FR`
 
-The links are re-synced on every graph change, so new or re-created streams are picked up.
+Graph changes trigger link updates for new or re-created streams. If starting a recorder or
+updating a link fails, `callrec` retries while the call remains active. Retry delays double
+from 1 second up to 30 seconds.
 
-Requirements: PipeWire with WirePlumber, `pw-dump`, `pw-record`, `pw-link`, `ffmpeg` with
-libopus, and optionally `swaymsg` (browser window titles) and `notify-send`.
+Requirements: PipeWire with WirePlumber, `pw-dump`, `pw-record`, `pw-link`, and the libopusenc
+runtime (`libopusenc.so.0`; Debian: `libopusenc0`). Building does not require the development
+headers. `swaymsg` (browser window titles) and `notify-send` are optional.
 
 ## Install
 
@@ -67,18 +73,26 @@ callrec                 # run in the foreground (what the service does)
 callrec -c FILE         # alternate config
 ```
 
-Config: `~/.config/callrec/config.toml`; see [contrib/config.toml](contrib/config.toml) for all keys.
+Config: `~/.config/callrec/config.toml`; [contrib/config.toml](contrib/config.toml) lists every key
+with its default, commented out. Invalid values (negative `end_grace_secs`, `poll_interval_ms`
+below 10, a malformed `bitrate` or regex, unknown keys) are rejected at startup.
 - `exclude = ["telegram"]`: never record an app (use the name shown by `callrec status`). Default
   `["audacity"]`: audio editors open mic + playback together while recording.
 - `notify = true`: desktop notification on start/stop
 
 ## Hooks
 
-Every executable in `~/.config/callrec/hooks.d/` runs (in name order, non-blocking) after a
-recording is finalized, as `hook <file.ogg>` with environment variables:
+Every executable in `~/.config/callrec/hooks.d/` is started (in name order, without waiting for
+the previous one) after a recording is finalized, as `hook <file.ogg>` with environment variables:
 `CALLREC_FILE CALLREC_APP CALLREC_TITLE CALLREC_STARTED_AT CALLREC_ENDED_AT
 CALLREC_DURATION_SECS CALLREC_CHANNELS`. Use them for transcription, backup, indexing, and
-similar; see [contrib/hooks/10-index.sh](contrib/hooks/10-index.sh).
+similar; see [contrib/hooks/10-index.sh](contrib/hooks/10-index.sh). If capture or encoding fails,
+`callrec` keeps nonempty partial files and logs the failure without sending a saved notification
+or running hooks. If capture supplies no audio frames, it removes the empty file.
+
+Hooks run inside the service. When `callrec` is stopped it waits for running hooks, but only
+until 15 s after the stop request; systemd then kills whatever is left. A hook that needs
+longer (transcription) should hand its work off, e.g. `systemd-run --user --collect ...`.
 
 ## Known behaviour / limits
 
@@ -92,13 +106,15 @@ similar; see [contrib/hooks/10-index.sh](contrib/hooks/10-index.sh).
   Use `exclude` if that's a problem.
 - Chrome-based browsers expose no tab title in the stream, so the Meet/Jitsi check uses
   Sway window titles (the active tab of each window). On other compositors, only Firefox
-  browser calls are detected.
+  browser calls are detected. When `swaymsg` fails or hangs (killed after 2 s), `callrec` logs
+  it once and `callrec status` says so.
 - **Legal:** some jurisdictions require consent from everyone on a call before recording. Enable
   `notify` and inform participants where required.
 
 ## Tests
 
 ```sh
-cargo test              # detection logic
-tests/e2e.sh            # live PipeWire: fake call / music / mic / browser scenarios (uses your mic ~20 s)
+cargo test              # detection, config validation and the per-app call state machine
+cargo build && python3 tests/lifecycle.py  # offline lifecycle tests; synthetic audio, no microphone access
+tests/e2e.sh            # live PipeWire: fake call / music / mic / browser scenarios (uses your mic ~20 s; needs ffmpeg)
 ```

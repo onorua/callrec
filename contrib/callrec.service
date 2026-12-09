@@ -7,7 +7,8 @@ Wants=pipewire.service wireplumber.service
 ExecStart=%h/.cargo/bin/callrec
 Restart=on-failure
 RestartSec=3
-# SIGTERM only to callrec; it stops pw-record/ffmpeg itself so files are finalized.
+# SIGTERM only to callrec; it stops pw-record and the encoder itself so files are finalized.
+# It then waits up to 15 s for hooks; anything still running is killed after it exits.
 KillMode=mixed
 TimeoutStopSec=20
 

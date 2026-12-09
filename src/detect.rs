@@ -55,17 +55,20 @@ pub fn group_streams(g: &Graph, cfg: &Config) -> BTreeMap<String, AppStreams> {
 }
 
 /// For a browser, a matching title from its stream names or its Sway windows.
-pub fn browser_call_title(app: &AppStreams, re: &Regex, windows: &[Window]) -> Option<String> {
+pub fn browser_call_title<'a>(
+    app: &AppStreams,
+    re: &Regex,
+    windows: impl FnOnce() -> &'a [Window],
+) -> Option<String> {
     if let Some(t) = app.media_names.iter().find(|t| re.is_match(t)) {
         return Some(t.clone());
     }
     let name = app.app_name.to_lowercase();
-    windows
+    windows()
         .iter()
         .filter(|w| {
             let id = w.app_id.to_lowercase();
-            !id.is_empty()
-                && (id.contains(&app.key) || app.key.contains(&id) || id.contains(&name))
+            !id.is_empty() && (id.contains(&app.key) || app.key.contains(&id) || id.contains(&name))
         })
         .find(|w| re.is_match(&w.title))
         .map(|w| w.title.clone())
@@ -109,7 +112,10 @@ mod tests {
 
     #[test]
     fn mic_plus_output_from_same_app_is_call() {
-        let g = Graph { nodes: vec![node(1, IN, "signal", ""), node(2, OUT, "signal", "")], ..Default::default() };
+        let g = Graph {
+            nodes: vec![node(1, IN, "signal", ""), node(2, OUT, "signal", "")],
+            ..Default::default()
+        };
         assert_eq!(calls(&g, &Config::default()), vec!["signal"]);
     }
 
@@ -124,8 +130,10 @@ mod tests {
 
     #[test]
     fn excluded_own_monitor_and_sink_capture_streams_ignored() {
-        let mut cfg = Config::default();
-        cfg.exclude = vec!["Telegram".into()];
+        let cfg = Config {
+            exclude: vec!["Telegram".into()],
+            ..Config::default()
+        };
         let mut meter = node(5, IN, "pavucontrol", "");
         meter.monitor = true;
         let mut obs = node(7, IN, "obs", "");
@@ -147,33 +155,75 @@ mod tests {
 
     #[test]
     fn browser_title_from_stream_or_window() {
-        let re = Regex::new(&Config::default().browser_title_regex).unwrap();
+        let re = Config::default().title_re;
         let app = |media: &str| AppStreams {
             key: "chrome".into(),
             app_name: "Google Chrome".into(),
             media_names: vec![media.into()],
             ..Default::default()
         };
-        let win = |id: &str, t: &str| Window { app_id: id.into(), title: t.into() };
+        let win = |id: &str, t: &str| Window {
+            app_id: id.into(),
+            title: t.into(),
+        };
 
-        assert!(browser_call_title(&app("Meet - abc-defg-hij"), &re, &[]).is_some());
-        assert!(browser_call_title(&app("Playback"), &re, &[win("google-chrome", "Meet - xyz - Google Chrome")]).is_some());
-        assert!(browser_call_title(&app("Playback"), &re, &[win("google-chrome", "room42 | Jitsi Meet")]).is_some());
-        assert!(browser_call_title(&app("(3) WhatsApp"), &re, &[]).is_some());
-        assert!(browser_call_title(&app("Zoom Meeting"), &re, &[]).is_some());
-        assert!(browser_call_title(&app("Playback"), &re, &[win("firefox-esr", "Zoom Workplace — Mozilla Firefox")]).is_none());
-        assert!(browser_call_title(&app("Playback"), &re, &[win("chrome", "Zoom Workplace - Google Chrome")]).is_some());
+        let title = |media, w: &[Window]| browser_call_title(&app(media), &re, || w);
+        assert!(title("Meet - abc-defg-hij", &[]).is_some());
+        assert!(
+            title(
+                "Playback",
+                &[win("google-chrome", "Meet - xyz - Google Chrome")]
+            )
+            .is_some()
+        );
+        assert!(title("Playback", &[win("google-chrome", "room42 | Jitsi Meet")]).is_some());
+        assert!(title("(3) WhatsApp", &[]).is_some());
+        assert!(title("Zoom Meeting", &[]).is_some());
+        assert!(
+            title(
+                "Playback",
+                &[win("firefox-esr", "Zoom Workplace — Mozilla Firefox")]
+            )
+            .is_none()
+        );
+        assert!(
+            title(
+                "Playback",
+                &[win("chrome", "Zoom Workplace - Google Chrome")]
+            )
+            .is_some()
+        );
         // Not a call: YouTube, or a Meet title in an unrelated app's window, or "Meeting notes".
-        assert!(browser_call_title(&app("YouTube"), &re, &[win("firefox-esr", "Meet - x")]).is_none());
-        assert!(browser_call_title(&app("Playback"), &re, &[win("google-chrome", "Meeting notes - Google Docs")]).is_none());
+        assert!(title("YouTube", &[win("firefox-esr", "Meet - x")]).is_none());
+        assert!(
+            title(
+                "Playback",
+                &[win("google-chrome", "Meeting notes - Google Docs")]
+            )
+            .is_none()
+        );
     }
 
     #[test]
     fn recording_name_adds_browser_keyword() {
-        let re = Regex::new(&Config::default().browser_title_regex).unwrap();
-        let app = |name: &str| AppStreams { app_name: name.into(), ..Default::default() };
-        assert_eq!(recording_name(&app("Firefox"), "(3) WhatsApp", &re, true), "Firefox WhatsApp");
-        assert_eq!(recording_name(&app("Google Chrome"), "Meet - abc - Google Chrome", &re, true), "Google Chrome Meet");
+        let re = Config::default().title_re;
+        let app = |name: &str| AppStreams {
+            app_name: name.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            recording_name(&app("Firefox"), "(3) WhatsApp", &re, true),
+            "Firefox WhatsApp"
+        );
+        assert_eq!(
+            recording_name(
+                &app("Google Chrome"),
+                "Meet - abc - Google Chrome",
+                &re,
+                true
+            ),
+            "Google Chrome Meet"
+        );
         assert_eq!(recording_name(&app("Zoom"), "Zoom", &re, false), "Zoom");
     }
 }

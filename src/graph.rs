@@ -64,11 +64,18 @@ fn b(props: &Map<String, Value>, k: &str) -> bool {
 
 impl Graph {
     pub fn snapshot() -> Result<Graph> {
-        let out = Command::new("pw-dump").arg("--no-colors").output().context("running pw-dump")?;
+        let out = Command::new("pw-dump")
+            .arg("--no-colors")
+            .output()
+            .context("running pw-dump")?;
         if !out.status.success() {
-            bail!("pw-dump failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+            bail!(
+                "pw-dump failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
         }
-        let objs: Vec<Value> = serde_json::from_slice(&out.stdout).context("parsing pw-dump output")?;
+        let objs: Vec<Value> =
+            serde_json::from_slice(&out.stdout).context("parsing pw-dump output")?;
         Ok(Self::from_objects(&objs))
     }
 
@@ -76,7 +83,9 @@ impl Graph {
         let empty = Map::new();
         let mut g = Graph::default();
         for o in objs {
-            let Some(id) = o["id"].as_u64().map(|v| v as u32) else { continue };
+            let Some(id) = o["id"].as_u64().map(|v| v as u32) else {
+                continue;
+            };
             let info = &o["info"];
             let props = info["props"].as_object().unwrap_or(&empty);
             match o["type"].as_str().unwrap_or("") {
@@ -84,7 +93,10 @@ impl Graph {
                     let node_name = s(props, "node.name");
                     let app_name = s(props, "application.name");
                     // The PipeWire ALSA plugin names streams "PipeWire ALSA [binary]" and sets no binary.
-                    let app_name = match app_name.strip_prefix("PipeWire ALSA [").and_then(|r| r.strip_suffix(']')) {
+                    let app_name = match app_name
+                        .strip_prefix("PipeWire ALSA [")
+                        .and_then(|r| r.strip_suffix(']'))
+                    {
                         Some(inner) if !inner.is_empty() => inner.to_string(),
                         _ => app_name,
                     };
@@ -98,7 +110,11 @@ impl Graph {
                     g.nodes.push(Node {
                         id,
                         media_class: s(props, "media.class"),
-                        app_name: if app_name.is_empty() { key.clone() } else { app_name },
+                        app_name: if app_name.is_empty() {
+                            key.clone()
+                        } else {
+                            app_name
+                        },
                         app_key: key,
                         node_name,
                         media_name: s(props, "media.name"),
@@ -137,26 +153,28 @@ impl Graph {
     }
 
     pub fn port(&self, node_id: u32, name: &str) -> Option<&Port> {
-        self.ports.iter().find(|p| p.node_id == node_id && p.name == name)
+        self.ports
+            .iter()
+            .find(|p| p.node_id == node_id && p.name == name)
     }
 
     /// One output port of `node_id` (monitor or regular), preferring FL/MONO so a
     /// stereo source is not summed twice into one recording channel.
     pub fn pick_output(&self, node_id: u32, monitor: bool) -> Option<&Port> {
-        let mut ports: Vec<&Port> = self
-            .ports
+        self.ports
             .iter()
             .filter(|p| p.node_id == node_id && p.output && p.is_monitor == monitor)
-            .collect();
-        ports.sort_by_key(|p| (!matches!(p.channel.as_str(), "FL" | "MONO"), p.id));
-        ports.first().copied()
+            .min_by_key(|p| (!matches!(p.channel.as_str(), "FL" | "MONO"), p.id))
     }
 }
 
-/// Messages on the main loop's channel: monitor batches, monitor exit, or a stop request.
+/// Messages on the main loop's channel.
 pub enum Msg {
+    /// Changed PipeWire objects from the monitor.
     Batch(Vec<Value>),
+    /// The PipeWire monitor exited.
     Eof,
+    /// Stop request (signal).
     Term,
 }
 
@@ -166,9 +184,9 @@ pub struct Monitor {
     objects: BTreeMap<u64, Value>,
 }
 
-pub enum Update {
-    Changed,
-    Idle,
+/// Why waiting cannot go on.
+pub enum Stop {
+    /// The PipeWire monitor exited.
     Dead,
     Term,
 }
@@ -185,7 +203,9 @@ impl Monitor {
         let out = child.stdout.take().expect("piped stdout");
         std::thread::spawn(move || {
             // Output is a stream of JSON arrays: full dump first, then changed/removed objects.
-            for batch in serde_json::Deserializer::from_reader(std::io::BufReader::new(out)).into_iter::<Vec<Value>>() {
+            for batch in serde_json::Deserializer::from_reader(std::io::BufReader::new(out))
+                .into_iter::<Vec<Value>>()
+            {
                 match batch {
                     Ok(b) => {
                         if tx.send(Msg::Batch(b)).is_err() {
@@ -200,32 +220,33 @@ impl Monitor {
             }
             let _ = tx.send(Msg::Eof);
         });
-        Ok(Monitor { child, objects: BTreeMap::new() })
+        Ok(Monitor {
+            child,
+            objects: BTreeMap::new(),
+        })
     }
 
-    /// Wait for changes (up to `timeout`, or forever if None) and apply all pending ones.
-    pub fn wait(&mut self, rx: &Receiver<Msg>, timeout: Option<Duration>) -> Update {
+    /// Apply pending changes; false if the timeout elapsed without a graph update.
+    pub fn wait(&mut self, rx: &Receiver<Msg>, timeout: Option<Duration>) -> Result<bool, Stop> {
         let first = match timeout {
             Some(t) => match rx.recv_timeout(t) {
                 Ok(m) => m,
-                Err(RecvTimeoutError::Timeout) => return Update::Idle,
-                Err(RecvTimeoutError::Disconnected) => return Update::Dead,
+                Err(RecvTimeoutError::Timeout) => return Ok(false),
+                Err(RecvTimeoutError::Disconnected) => return Err(Stop::Dead),
             },
             None => match rx.recv() {
                 Ok(m) => m,
-                Err(_) => return Update::Dead,
+                Err(_) => return Err(Stop::Dead),
             },
         };
-        let mut msg = Some(first);
-        while let Some(m) = msg {
-            match m {
+        for msg in std::iter::once(first).chain(rx.try_iter()) {
+            match msg {
                 Msg::Batch(b) => self.apply(b),
-                Msg::Eof => return Update::Dead,
-                Msg::Term => return Update::Term,
+                Msg::Eof => return Err(Stop::Dead),
+                Msg::Term => return Err(Stop::Term),
             }
-            msg = rx.try_recv().ok();
         }
-        Update::Changed
+        Ok(true)
     }
 
     fn apply(&mut self, batch: Vec<Value>) {
@@ -255,6 +276,32 @@ impl Drop for Monitor {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn output_selection_prefers_channel_then_lowest_id_among_eligible_ports() {
+        let port = |id, node_id, output, is_monitor, channel: &str| Port {
+            id,
+            node_id,
+            output,
+            is_monitor,
+            channel: channel.into(),
+            ..Default::default()
+        };
+        let g = Graph {
+            ports: vec![
+                port(1, 7, false, false, "FL"),
+                port(2, 8, true, false, "FL"),
+                port(3, 7, true, true, "FR"),
+                port(4, 7, true, false, "FR"),
+                port(6, 7, true, false, "FL"),
+                port(5, 7, true, false, "MONO"),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(g.pick_output(7, false).unwrap().id, 5);
+        assert_eq!(g.pick_output(7, true).unwrap().id, 3);
+        assert!(g.pick_output(9, false).is_none());
+    }
 
     #[test]
     fn alsa_plugin_stream_keyed_by_program() {
